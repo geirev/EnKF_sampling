@@ -1,4 +1,5 @@
 module m_set_random_seed2
+   implicit none
 contains
 subroutine set_random_seed2
 ! Sets a random seed based on the system and wall clock time
@@ -6,7 +7,7 @@ subroutine set_random_seed2
 
    logical ex
    real x
-   INTEGER :: i, n, clock
+   INTEGER :: i, n, clock, unit, ios
    INTEGER, DIMENSION(:), ALLOCATABLE :: seed
 
    CALL RANDOM_SEED(size = n)
@@ -14,9 +15,11 @@ subroutine set_random_seed2
 
    inquire(file='seed.dat',exist=ex)
    if (ex) then
-      open(10,file='seed.dat')
-         read(10,*)seed
-      close(10)
+      open(newunit=unit,file='seed.dat',status='old',action='read',iostat=ios)
+      if (ios/=0) error stop 'set_random_seed2: cannot open seed.dat'
+      read(unit,*,iostat=ios)seed
+      close(unit)
+      if (ios/=0) error stop 'set_random_seed2: invalid seed.dat (remove or regenerate it)'
       CALL RANDOM_SEED(PUT = seed)
       call random_number(x)
       print '(a,f20.18)','Random seed set using stored seed from seed.dat:',x
@@ -27,9 +30,11 @@ subroutine set_random_seed2
       CALL RANDOM_SEED(PUT = seed)
       call random_number(x)
       print '(a,f20.18)','New random seed set using system clock and stored to seed.dat:',x
-      open(10,file='seed.dat')
-         write(10,*)seed
-      close(10)
+      open(newunit=unit,file='seed.dat',status='replace',action='write',iostat=ios)
+      if (ios/=0) error stop 'set_random_seed2: cannot write seed.dat'
+      write(unit,*,iostat=ios)seed
+      close(unit)
+      if (ios/=0) error stop 'set_random_seed2: cannot write seed.dat'
    endif
 
    DEALLOCATE(seed)

@@ -1,64 +1,52 @@
 program main
-   use mod_fftw3
+   use, intrinsic :: iso_c_binding, only: c_ptr,c_associated
+   use mod_fftw3, only: FFTW_ESTIMATE,fft_plan_r2c_1d,fft_plan_c2r_1d, &
+                       fft_execute_r2c,fft_execute_c2r,fft_destroy_plan
    implicit none
+   integer, parameter :: n=100
+   real, parameter :: pi=acos(-1.0),rd=5.0,dx=0.5
+   real :: input(0:n-1),back(0:n-1),original(0:n-1),err
+   complex :: coeff(0:n/2)
+   type(c_ptr) :: plan_c2r,plan_r2c
+   integer i,u
 
-   real, parameter :: pi=3.14159265359
-   real, allocatable :: test_in(:)
-   integer(8) :: plan_c2r, plan_r2c
-   integer :: n, i
-   real :: rd=5.0
-   real :: dx=0.5
+   plan_r2c=fft_plan_r2c_1d(n,input,coeff,FFTW_ESTIMATE)
+   plan_c2r=fft_plan_c2r_1d(n,coeff,back,FFTW_ESTIMATE)
+   if (.not.c_associated(plan_r2c) .or. .not.c_associated(plan_c2r)) error stop 'FFTW plan failed'
 
-
-   n = 100
-   allocate(test_in(0:n+1))
-
-   test_in = 0.
-
-   call dfftw_plan_dft_r2c_1d(plan_r2c, n, test_in, test_in, FFTW_MEASURE)
-   call dfftw_plan_dft_c2r_1d(plan_c2r, n, test_in, test_in, FFTW_MEASURE)
-
-   do i=0,n/2-1
-      test_in(i) = (dx/sqrt(pi*rd**2)) * exp(-(real(i)*dx)**2/rd**2)
-      test_in(n-i) = test_in(i)
-   enddo
-
-   open(10,file='in.dat')
    do i=0,n-1
-      write(10,'(3f13.5)')real(i),test_in(i)
+      input(i)=(dx/sqrt(pi*rd**2))*exp(-(real(min(i,n-i))*dx/rd)**2)
    enddo
-   close(10)
-
-   call dfftw_execute_dft_r2c(plan_r2c, test_in, test_in)
-
-   open(10,file='out.dat')
-   do i=0,n-1,2
-      write(10,'(3f13.5)')real(i),test_in(i)
-   enddo
-   close(10)
-
-   open(10,file='anaFFT.dat')
-   print *,'2pi/n=',2.0*pi/real(n),0.07979
-   do i=0,n-1,2
-      write(10,'(3f13.5)')real(i),exp(     -( (0.5*pi*rd*real(i))/(real(n)*dx) )**2)
-   enddo
-   close(10)
-
-   call dfftw_execute_dft_c2r(plan_c2r, test_in, test_in)
-
-   test_in=test_in/real(n)
-
-   open(10,file='back.dat')
+   original=input
+   open(newunit=u,file='in.dat',status='replace')
    do i=0,n-1
-      write(10,'(2f13.5)')real(i),test_in(i)
+      write(u,'(2es20.10)') real(i),input(i)
    enddo
-   close(10)
+   close(u)
 
+   call fft_execute_r2c(plan_r2c,input,coeff)
+   open(newunit=u,file='out.dat',status='replace')
+   do i=0,n/2
+      write(u,'(3es20.10)') real(2*i),real(coeff(i)),aimag(coeff(i))
+   enddo
+   close(u)
+   open(newunit=u,file='anaFFT.dat',status='replace')
+   do i=0,n/2
+      write(u,'(2es20.10)') real(2*i),exp(-(pi*rd*real(i)/(real(n)*dx))**2)
+   enddo
+   close(u)
 
-   call dfftw_destroy_plan(plan_r2c)
-   call dfftw_destroy_plan(plan_c2r)
-
-   deallocate(test_in)
-
-
-end program
+   call fft_execute_c2r(plan_c2r,coeff,back)
+   back=back/real(n)
+   err=maxval(abs(back-original))
+   print '(a,es12.4)','FFTW round-trip maximum error: ',err
+   if (err>100.0*epsilon(1.0)*maxval(abs(original))) error stop 'FFTW round trip failed'
+   open(newunit=u,file='back.dat',status='replace')
+   do i=0,n-1
+      write(u,'(2es20.10)') real(i),back(i)
+   enddo
+   close(u)
+   call fft_destroy_plan(plan_r2c)
+   call fft_destroy_plan(plan_c2r)
+   print *,'PASS: FFTW round trip'
+end program main
