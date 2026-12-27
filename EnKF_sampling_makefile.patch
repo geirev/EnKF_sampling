@@ -1,0 +1,737 @@
+diff --git a/README.md b/README.md
+index 3884500..9fb4508 100644
+--- a/README.md
++++ b/README.md
+@@ -56,6 +56,7 @@ The existing subdirectory workflow also works:
+ ```sh
+ make -C lib -j
+ make -C test -j
++make -C lib check      # both regression suites
+ make -C test check
+ make -C testfft2 check
+ ```
+@@ -64,11 +65,55 @@ Test targets automatically build the library. `make -C test install` optionally
+ installs the plotting example to `$HOME/bin` (override with `BINDIR=...`).
+ No automatic installation occurs during normal builds.
+ 
+-Override `FC`, `FFLAGS`, `CPPFLAGS`, `FFTW_LIBS`, and `LDFLAGS` as needed.
+-Use a fresh build directory or `make clean` after changing compilers or flags.
+-All relative `BUILD` paths are interpreted from the lib/test subdirectories.
+-The build no longer calls the old source/dependency-generation scripts
+-automatically, so no shell or Perl helpers need to be installed in your PATH.
++### Compilation options
++
++The root `config.mk` shares compiler settings between the library, sampling
++example and FFT test. The same options work at the repository root or in the
++individual subdirectories. A normal `make` prints the available options and
++the selected settings once, then builds as usual. `make help` shows the menu
++without compiling; `SHOW_OPTIONS=0` suppresses it on normal builds.
++
++| Option | Default | Purpose |
++| --- | --- | --- |
++| `COMPILER=gnu\|nvhpc` | `gnu` | Select the Fortran compiler |
++| `GFORTRAN=1\|0` | unset | Optional LBM-style GNU/NVIDIA selector |
++| `PRECISION=double\|single` | `double` | Real kind and matching FFTW library |
++| `DEBUG=0\|1` | `0` | Optimized or runtime-checked compilation |
++| `BUILD=PATH` | `../build` (double), `../build/single` (single) | Object, module, library and executable directory |
++| `FC=PATH` or `CF90=PATH` | selected compiler | Override the compiler executable |
++| `FFLAGS="..."` | compiler/debug defaults | Override compilation flags |
++| `CPPFLAGS="..."` | empty | Add preprocessor definitions |
++| `F90FLG="..."` | empty | Additional Fortran compilation/link flags |
++| `FFTW_LIBS="..."` | precision-specific FFTW | Override FFTW link libraries |
++| `LDFLAGS="..."` | empty | Additional linker flags |
++| `BINDIR=PATH` | `$HOME/bin` | Installation directory |
++| `SHOW_OPTIONS=0\|1` | `1` | Display the build menu |
++
++Examples:
++
++```sh
++make -j8
++make check DEBUG=1
++make -j8 PRECISION=single
++make check PRECISION=single DEBUG=1
++make -C lib -j8 GFORTRAN=1 SHOW_OPTIONS=0
++make -C test install
++```
++
++Real-kind flags are added separately to `FFLAGS`; do not supply contradictory
++precision flags. The uppercase `.F90` files are compiled directly: there is no
++`MODEL.CPP`, standalone C preprocessor or intermediate `.f90` file. Compiler,
++precision and flag changes trigger recompilation automatically. All relative
++`BUILD` paths are interpreted from the lib/test subdirectories, including
++when make is invoked from the root. External consumers may pass an absolute
++`BUILD` path, including `make -C lib libsampling.a BUILD=/path/to/build`.
++Use separate build directories for concurrent builds with different settings.
++
++Module dependencies are stored in `depends.file`. Run `make new` after adding
++or removing Fortran source files or changing local module dependencies.
++The dependency generator scans the original sources, with no preprocessing.
++Normal builds need neither the source-generation nor dependency-generation
++script; `make new` uses a POSIX shell and Perl.
+ 
+ Run the plotting example in a dedicated working directory:
+ 
+diff --git a/bin/dependencies.mk b/bin/dependencies.mk
+new file mode 100644
+index 0000000..1d42271
+--- /dev/null
++++ b/bin/dependencies.mk
+@@ -0,0 +1,12 @@
++# Explicit source and dependency regeneration (not run during normal builds).
++.PHONY: new source depend tags
++new: source
++	$(MAKE) depend
++source:
++	sh ../bin/mksource.sh > source.files.tmp
++	@if ! cmp -s source.files.tmp source.files; then mv -f source.files.tmp source.files; else rm -f source.files.tmp; fi
++depend:
++	perl ../bin/mkdepend_linux.pl $(F90SOURCE) > depends.file.tmp
++	@if ! cmp -s depends.file.tmp depends.file; then mv -f depends.file.tmp depends.file; else rm -f depends.file.tmp; fi
++tags:
++	ctags *.F90
+diff --git a/bin/mkdepend_linux.pl b/bin/mkdepend_linux.pl
+index 4c051ba..8ee4de6 100644
+--- a/bin/mkdepend_linux.pl
++++ b/bin/mkdepend_linux.pl
+@@ -1,60 +1,44 @@
+-#!/usr/bin/perl -w
+-
+-#Extract module dependencies
+-foreach $file (<*.F *.F90>) {
+-
+-  $objfile=$file;
+-  $objfile=~s/\..*$/\.o/;
+-
+-
+-
+-  # Module dependencies
+-  open PIPE,"cat MODEL.CPP $file | /usr/bin/cpp -P 2>/dev/null |" or die "Cannot open pipe \n";
+-  while (<PIPE>) {
+-     chop;
+-     if (/^[ ]*use /i) {
+-        s/^[ ]*use[ ]*//i;
+-        s/[^a-z0-9_].*$//i;
+-        if (! /netcdf[ ,]*/i) {
+-           print "$objfile:      $_.o\n";
++#!/usr/bin/perl
++# Generate local Fortran module dependencies for a build-directory Makefile.
++# Scan source directly, including conditional branches conservatively.
++# Modules supplied by external libraries are handled by archive prerequisites.
++use strict;
++use warnings;
++my @files = @ARGV ? @ARGV : sort glob('*.F90');
++my (%module, %lines);
++sub object_file {
++    my ($file) = @_;
++    $file =~ s/\.[^.]+$/.o/;
++    return '$(builddir)/' . $file;
++}
++for my $file (@files) {
++    open my $fh, '<', $file or die "Cannot read $file: $!\n";
++    my @src = <$fh>;
++    close $fh;
++    $lines{$file} = \@src;
++    for my $line (@src) {
++        $line =~ s/!.*$//;
++        if ($line =~ /^\s*module\s+([a-z][a-z0-9_]*)\s*$/i) {
++            $module{lc $1} = $file;
+         }
+-     }
+-     if (/^[ ]*include/i) {
+-        s/^[ ]*include[ ]*//i;
+-        s/'//g;
+-        s/[^a-z0-9_].*$//i;
+-        print "$objfile:      $_.h\n";
+-     }
+-     #print "$_ \n";
+-  }
+-  close PIPE;
+-
+-  
+-  # cpp include dependencies
+-  $found=0 ;
+-  if (open INPUT,"<$file") {
+-     while (<INPUT>) { 
+-        chop;
+-        if (/^#if||/i) { $found = 1} 
+-        if (/^#include/i) {
+-           s/^#include[ ]*//;
+-           s/[\<\>"]//g ;
+-           s/[ ]*//g ;
+-           if (! /mpif/) {
+-              print "$objfile:      $_\n";
+-           }
++    }
++}
++my %edges;
++for my $file (@files) {
++    for my $line (@{$lines{$file}}) {
++        $line =~ s/!.*$//;
++        if ($line =~ /^\s*use(?:\s*,\s*(?:non_intrinsic|intrinsic)\s*::|\s*::|\s+)\s*([a-z][a-z0-9_]*)/i) {
++            my $dep = $module{lc $1};
++            if (defined $dep && $dep ne $file) {
++                $edges{object_file($file)}{object_file($dep)} = 1;
++            }
++        } elsif ($line =~ /^\s*(?:#\s*)?include\s*['"<]([^'">]+)['">]/i) {
++            # Local includes are relative to the source directory.
++            $edges{object_file($file)}{$1} = 1 if -f $1;
+         }
+-     }
+-     close INPUT ;
+-  } else {
+-     print "Cannot open $file\n";
+-  }
+-
+-
+-  # MODEL.CPP dependencies
+-  if ( $found==1 ) { print "$objfile:      MODEL.CPP\n";
+-  }
+-
+-  #makefile dependencies (all files)
+-  print "$objfile:      makefile\n";
++    }
++}
++print "# Generated by make depend. Local module dependencies only.\n";
++for my $obj (sort keys %edges) {
++    print "$obj: ", join(' ', sort keys %{$edges{$obj}}), "\n";
+ }
+diff --git a/bin/mksource.sh b/bin/mksource.sh
+index 8df82d0..ac199f0 100644
+--- a/bin/mksource.sh
++++ b/bin/mksource.sh
+@@ -1,37 +1,24 @@
+-#!/bin/ksh
+-ls *.F90 2>/dev/null |\
+-awk  '{
+-    CC[NR]=$1
+-}
+-END { 
+-    if (NR>0) {
+-       printf("F90SOURCE = \\\n")
+-       for (i = 1; i < NR; i++) printf("\t%s\\\n", CC[i])
+-       printf("\t%s\n\n", CC[NR])
+-    }
+-}'
+-
+-ls *.F 2>/dev/null |\
+-awk  '{
+-    CC[NR]=$1
+-}
+-END { 
+-    if (NR>0) {
+-       printf("F77SOURCE = \\\n")
+-       for (i = 1; i < NR; i++) printf("\t%s\\\n", CC[i])
+-       printf("\t%s\n\n", CC[NR])
+-    }
+-}'
++#!/bin/sh
++# Generate deterministic source lists without external preprocessing.
++set -eu
++export LC_ALL=C
+ 
+-ls *.H  2>/dev/null |\
+-awk  '{
+-    CC[NR]=$1
++print_sources() {
++    variable=$1
++    shift
++    found=false
++    for file in "$@"; do
++        [ -f "$file" ] || continue
++        if [ "$found" = false ]; then
++            printf '%s =' "$variable"
++            found=true
++        fi
++        printf ' %s' "$file"
++    done
++    if [ "$found" = true ]; then
++        printf '\n'
++    fi
+ }
+-END { 
+-    if (NR > 0) {
+-       printf("INCSOURCE = \\\n")
+-       for (i = 1; i < NR; i++) printf("\t%s\\\n", CC[i])
+-       printf("\t%s\n\n", CC[NR])
+-    }
+-}'
+-
++print_sources F90SOURCE *.F90
++print_sources F77SOURCE *.F
++print_sources INCSOURCE *.H
+diff --git a/config.mk b/config.mk
+new file mode 100644
+index 0000000..b55f497
+--- /dev/null
++++ b/config.mk
+@@ -0,0 +1,119 @@
++# Shared build options for EnKF_sampling and its example/test programs.
++.DEFAULT_GOAL := all
++COMPILER ?= gnu
++PRECISION ?= double
++DEBUG ?= 0
++SHOW_OPTIONS ?= 1
++
++# Optional LBM-style compiler switch. Default: GNU Fortran.
++ifdef GFORTRAN
++ifeq ($(GFORTRAN),1)
++  COMPILER := gnu
++else ifeq ($(GFORTRAN),0)
++  COMPILER := nvhpc
++else
++  $(error GFORTRAN must be 0 or 1)
++endif
++endif
++
++ifeq ($(COMPILER),gnu)
++  ifeq ($(origin FC),default)
++    FC := gfortran
++  endif
++  OPT_FLAGS := -O2 -g
++  DEBUG_FLAGS := -O0 -g -Wall -Wextra -fcheck=all -ffpe-trap=invalid,zero,overflow
++  ifeq ($(PRECISION),double)
++    REALFLAGS := -fdefault-real-8 -fdefault-double-8
++  endif
++else ifeq ($(COMPILER),nvhpc)
++  ifeq ($(origin FC),default)
++    FC := nvfortran
++  endif
++  OPT_FLAGS := -O2 -g -Mpreprocess -Mcache_align -Mlarge_arrays
++  DEBUG_FLAGS := -O0 -g -Mpreprocess -Mlarge_arrays -Mbounds -traceback -Ktrap=divz,inv,ovf
++  ifeq ($(PRECISION),double)
++    REALFLAGS := -r8
++  endif
++else
++  $(error COMPILER must be gnu or nvhpc)
++endif
++CF90 ?= $(FC)
++AR ?= ar
++
++ifeq ($(DEBUG),0)
++  FFLAGS ?= $(OPT_FLAGS)
++else ifeq ($(DEBUG),1)
++  FFLAGS ?= $(DEBUG_FLAGS)
++else
++  $(error DEBUG must be 0 or 1)
++endif
++
++ifeq ($(PRECISION),double)
++  BUILD ?= ../build
++  FFTW_LIBS ?= -lfftw3
++else ifeq ($(PRECISION),single)
++  BUILD ?= ../build/single
++  PRECISION_CPPFLAGS := -DSINGLE_PRECISION
++  FFTW_LIBS ?= -lfftw3f
++else
++  $(error PRECISION must be double or single)
++endif
++# Match the historical convention: relative BUILD paths refer to lib/test,
++# even when make is run from the repository root.
++build_base := $(if $(filter root,$(BUILD_KIND)),lib,.)
++builddir := $(abspath $(if $(filter /%,$(BUILD)),$(BUILD),$(build_base)/$(BUILD)))
++BINDIR ?= $(HOME)/bin
++
++# Both compilers preprocess uppercase .F90 sources directly.
++DEFINES = $(CPPFLAGS) $(CPPARCH) $(CPPMODEL) $(PRECISION_CPPFLAGS)
++COMPILE_FLAGS = $(FFLAGS) $(REALFLAGS) $(DEFINES) $(F90FLG)
++LINK_FLAGS = $(FFLAGS) $(REALFLAGS) $(F90FLG) $(LDFLAGS)
++
++.PHONY: help options FORCE
++help:
++	@printf '%s\n' '' 'EnKF_sampling compilation options ($(BUILD_KIND))' \
++	    '==================================================' \
++	    'Usage: make -j8 [OPTION=value ...]' '' \
++	    '  COMPILER=gnu       GNU Fortran (default)' \
++	    '  COMPILER=nvhpc     NVIDIA HPC Fortran' \
++	    '  GFORTRAN=1 or 0    Select GNU or NVIDIA, as in LBM' \
++	    '  PRECISION=double   Double precision (default, FFTW3)' \
++	    '  PRECISION=single   Single precision (FFTW3f)' \
++	    '  DEBUG=0            Optimized build (default)' \
++	    '  DEBUG=1            Bounds and floating-point checks' \
++	    '  BUILD=PATH         Build directory (default: ../build or ../build/single)' \
++	    '  FC=PATH or CF90=PATH   Override the compiler executable' \
++	    '  FFLAGS="..."       Override compiler flags (precision flags added separately)' \
++	    '  CPPFLAGS="-DNAME"  Preprocessor definitions' \
++	    '  F90FLG="..."       Additional Fortran flags' \
++	    '  FFTW_LIBS="..."    Override FFTW link libraries' \
++	    '  LDFLAGS="..."      Additional linker flags' \
++	    '  BINDIR=PATH        Installation directory (default: HOME/bin)' \
++	    '  SHOW_OPTIONS=0     Suppress this menu on ordinary builds' \
++	    '  make help         Show this menu without building' \
++	    '  make check        Run the regression tests' \
++	    '  make clean        Remove compiled files for this component' \
++	    '  make new          Regenerate source.files and depends.file' ''
++	@if [ "$(BUILD_KIND)" = root ] || [ "$(BUILD_KIND)" = test ]; then \
++	    printf '%s\n' '  make install      Install the sampling example' \
++	        '  make benchmark    Run the 2D sampling benchmark' ''; \
++	fi
++	@printf '%s\n' 'Selected compilation settings:' \
++	    '  COMPILER  = $(COMPILER)' '  CF90      = $(CF90)' \
++	    '  PRECISION = $(PRECISION)' '  DEBUG     = $(DEBUG)' \
++	    '  BUILD     = $(builddir)' '  FFLAGS    = $(FFLAGS)' \
++	    '  REALFLAGS = $(REALFLAGS)' '  CPPFLAGS  = $(strip $(DEFINES))' \
++	    '  F90FLG    = $(F90FLG)' '  FFTW_LIBS = $(FFTW_LIBS)' ''
++
++ifeq ($(SHOW_OPTIONS),1)
++options: help
++endif
++
++$(builddir):
++	@mkdir -p "$@"
++
++# Shared parameters for recursive builds. Absolute BUILD and one options menu.
++SUBMAKE_FLAGS = BUILD="$(builddir)" COMPILER="$(COMPILER)" PRECISION="$(PRECISION)" \
++    CF90="$(CF90)" DEBUG="$(DEBUG)" FFLAGS="$(FFLAGS)" CPPFLAGS="$(CPPFLAGS)" \
++    CPPARCH="$(CPPARCH)" CPPMODEL="$(CPPMODEL)" F90FLG="$(F90FLG)" \
++    FFTW_LIBS="$(FFTW_LIBS)" LDFLAGS="$(LDFLAGS)" BINDIR="$(BINDIR)" SHOW_OPTIONS=0
+diff --git a/lib/MODEL.CPP b/lib/MODEL.CPP
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/lib/config.mk b/lib/config.mk
+deleted file mode 100644
+index 5902d3b..0000000
+--- a/lib/config.mk
++++ /dev/null
+@@ -1,45 +0,0 @@
+-# Shared compiler and precision settings for the library and both tests.
+-# The default public REAL interface is double precision, as in the old build.
+-COMPILER ?= gnu
+-PRECISION ?= double
+-
+-ifeq ($(COMPILER),gnu)
+-  ifeq ($(origin FC),default)
+-    FC := gfortran
+-  endif
+-  FFLAGS ?= -O2 -g -Wall -Wextra -fcheck=all -ffpe-trap=invalid,zero,overflow
+-  ifeq ($(PRECISION),double)
+-    REALFLAGS := -fdefault-real-8 -fdefault-double-8
+-  endif
+-else ifeq ($(COMPILER),nvhpc)
+-  ifeq ($(origin FC),default)
+-    FC := nvfortran
+-  endif
+-  FFLAGS ?= -O2 -g -Mpreprocess -Mcache_align -Mlarge_arrays
+-  ifeq ($(PRECISION),double)
+-    REALFLAGS := -r8
+-  endif
+-else
+-  $(error COMPILER must be gnu or nvhpc)
+-endif
+-# Accept the historical CF90 command-line override too.
+-ifdef CF90
+-  FC := $(CF90)
+-endif
+-
+-ifeq ($(PRECISION),double)
+-  BUILD ?= ../build
+-  FFTW_LIBS ?= -lfftw3
+-else ifeq ($(PRECISION),single)
+-  BUILD ?= ../build/single
+-  PRECISION_CPPFLAGS := -DSINGLE_PRECISION
+-  FFTW_LIBS ?= -lfftw3f
+-else
+-  $(error PRECISION must be double or single)
+-endif
+-
+-BUILDDIR := $(abspath $(BUILD))
+-BINDIR ?= $(HOME)/bin
+-
+-# Both compilers preprocess uppercase .F90 files automatically.
+-# Compile in BUILDDIR so .mod and .o files are kept together.
+diff --git a/lib/depends.file b/lib/depends.file
+index 5080f0b..fe352ac 100644
+--- a/lib/depends.file
++++ b/lib/depends.file
+@@ -1,3 +1,4 @@
+-$(BUILDDIR)/m_fixsample2D.o: $(BUILDDIR)/m_fixsample1D.o
+-$(BUILDDIR)/m_pseudo1D.o: $(BUILDDIR)/mod_fftw3.o
+-$(BUILDDIR)/m_pseudo2D.o: $(BUILDDIR)/mod_fftw3.o
++# Generated by make depend. Local module dependencies only.
++$(builddir)/m_fixsample2D.o: $(builddir)/m_fixsample1D.o
++$(builddir)/m_pseudo1D.o: $(builddir)/mod_fftw3.o
++$(builddir)/m_pseudo2D.o: $(builddir)/mod_fftw3.o
+diff --git a/lib/makefile b/lib/makefile
+index d42aaf6..1020096 100644
+--- a/lib/makefile
++++ b/lib/makefile
+@@ -1,24 +1,40 @@
+-.DEFAULT_GOAL := all
+-include config.mk
++# EnKF_sampling static library.
++BUILD_KIND := lib
++include ../config.mk
+ include source.files
+ include target.mk
+ 
+-OBJECTS := $(addprefix $(BUILDDIR)/,$(F90SOURCE:.F90=.o))
++OBJECTS := $(addprefix $(builddir)/,$(F90SOURCE:.F90=.o))
++archive := $(builddir)/$(TARGET)
++stamp := $(builddir)/.enkf_sampling.flags
+ 
+-.PHONY: all clean
+-all: $(BUILDDIR)/$(TARGET)
++.PHONY: all check clean $(TARGET)
++all: options $(archive)
++$(TARGET): $(archive)
+ 
+-$(BUILDDIR):
+-	mkdir -p "$@"
++# Rebuild when compiler, precision or flags change. Leave the stamp alone
++# when the effective settings are unchanged.
++$(stamp): FORCE | $(builddir)
++	@printf '%s\n' '$(COMPILER)' '$(CF90)' '$(PRECISION)' '$(COMPILE_FLAGS)' > "$@.tmp"
++	@if ! cmp -s "$@.tmp" "$@"; then mv -f "$@.tmp" "$@"; else rm -f "$@.tmp"; fi
+ 
+-$(BUILDDIR)/%.o: %.F90 makefile config.mk | $(BUILDDIR)
+-	cd "$(BUILDDIR)" && $(FC) $(CPPFLAGS) $(PRECISION_CPPFLAGS) $(REALFLAGS) $(FFLAGS) -c "$(abspath $<)" -o "$@"
+-
+-$(BUILDDIR)/$(TARGET): $(OBJECTS)
+-	rm -f "$@"
+-	$(AR) rcs "$@" $(OBJECTS)
++# Compile original sources directly, keeping module files in BUILD.
++$(builddir)/%.o: %.F90 makefile ../config.mk $(stamp) | $(builddir) options
++	cd "$(builddir)" && $(CF90) $(COMPILE_FLAGS) -c "$(abspath $<)" -o "$@"
+ 
+ include depends.file
+ 
++# Recreate the archive so that removed sources cannot leave stale members.
++$(archive): $(OBJECTS) source.files makefile ../config.mk | options
++	rm -f "$@.tmp"
++	$(AR) rcs "$@.tmp" $(OBJECTS)
++	mv -f "$@.tmp" "$@"
++
++check: $(archive)
++	$(MAKE) -C ../test check $(SUBMAKE_FLAGS)
++	$(MAKE) -C ../testfft2 check $(SUBMAKE_FLAGS)
++
+ clean:
+-	rm -f $(OBJECTS) $(BUILDDIR)/$(TARGET) $(BUILDDIR)/m_fixsample1d.mod $(BUILDDIR)/m_fixsample2d.mod $(BUILDDIR)/m_pseudo1d.mod $(BUILDDIR)/m_pseudo2d.mod $(BUILDDIR)/m_random.mod $(BUILDDIR)/m_set_random_seed2.mod $(BUILDDIR)/mod_fftw3.mod
++	rm -f $(OBJECTS) $(OBJECTS:.o=.f90) $(addprefix $(builddir)/,m_fixsample1d.mod m_fixsample2d.mod m_pseudo1d.mod m_pseudo2d.mod m_random.mod m_set_random_seed2.mod mod_fftw3.mod) "$(archive)" "$(stamp)"
++
++include ../bin/dependencies.mk
+diff --git a/lib/source.files b/lib/source.files
+index 71f98af..e8c4044 100644
+--- a/lib/source.files
++++ b/lib/source.files
+@@ -1,9 +1 @@
+-F90SOURCE = \
+-	m_fixsample1D.F90\
+-	m_fixsample2D.F90\
+-	mod_fftw3.F90\
+-	m_pseudo1D.F90\
+-	m_pseudo2D.F90\
+-	m_random.F90\
+-	m_set_random_seed2.F90
+-
++F90SOURCE = m_fixsample1D.F90 m_fixsample2D.F90 m_pseudo1D.F90 m_pseudo2D.F90 m_random.F90 m_set_random_seed2.F90 mod_fftw3.F90
+diff --git a/makefile b/makefile
+index 69d9a0a..ccd00f2 100644
+--- a/makefile
++++ b/makefile
+@@ -1,15 +1,26 @@
+-.DEFAULT_GOAL := all
+-.PHONY: all lib tests check clean
++# Convenience targets; build paths are shared with subdirectory invocations.
++BUILD_KIND := root
++include config.mk
++
++.PHONY: all lib tests check clean new install benchmark
+ all: tests
+-lib:
+-	$(MAKE) -C lib
++lib: options
++	$(MAKE) -C lib $(SUBMAKE_FLAGS)
+ tests: lib
+-	$(MAKE) -C test
+-	$(MAKE) -C testfft2
++	$(MAKE) -C test $(SUBMAKE_FLAGS)
++	$(MAKE) -C testfft2 $(SUBMAKE_FLAGS)
+ check: lib
+-	$(MAKE) -C test check
+-	$(MAKE) -C testfft2 check
++	$(MAKE) -C test check $(SUBMAKE_FLAGS)
++	$(MAKE) -C testfft2 check $(SUBMAKE_FLAGS)
++install: lib
++	$(MAKE) -C test install $(SUBMAKE_FLAGS)
++benchmark: lib
++	$(MAKE) -C test benchmark $(SUBMAKE_FLAGS)
+ clean:
+-	$(MAKE) -C test clean
+-	$(MAKE) -C testfft2 clean
+-	$(MAKE) -C lib clean
++	$(MAKE) -C test clean $(SUBMAKE_FLAGS)
++	$(MAKE) -C testfft2 clean $(SUBMAKE_FLAGS)
++	$(MAKE) -C lib clean $(SUBMAKE_FLAGS)
++new:
++	$(MAKE) -C lib new
++	$(MAKE) -C test new
++	$(MAKE) -C testfft2 new
+diff --git a/test/MODEL.CPP b/test/MODEL.CPP
+deleted file mode 100644
+index d0cabc4..0000000
+--- a/test/MODEL.CPP
++++ /dev/null
+@@ -1 +0,0 @@
+-#define LINUX
+diff --git a/test/depends.file b/test/depends.file
+index 6f6f840..f97c0c0 100644
+--- a/test/depends.file
++++ b/test/depends.file
+@@ -1 +1,2 @@
+-$(BUILDDIR)/sample.o: $(BUILDDIR)/m_tecfld.o
++# Generated by make depend. Local module dependencies only.
++$(builddir)/sample.o: $(builddir)/m_tecfld.o
+diff --git a/test/makefile b/test/makefile
+index 3fc66d5..abf321e 100644
+--- a/test/makefile
++++ b/test/makefile
+@@ -1,28 +1,39 @@
+-.DEFAULT_GOAL := all
+-include ../lib/config.mk
++# Sampling example, regression tests and benchmark.
++BUILD_KIND := test
++include ../config.mk
+ include source.files
+ include target.mk
+ 
+-LIB := $(BUILDDIR)/libsampling.a
+-OBJECTS := $(addprefix $(BUILDDIR)/,$(F90SOURCE:.F90=.o))
+-PROGRAM := $(BUILDDIR)/$(TARGET)
+-REGRESSION := $(BUILDDIR)/test_sampling
++LIB := $(builddir)/libsampling.a
++OBJECTS := $(addprefix $(builddir)/,$(F90SOURCE:.F90=.o))
++PROGRAM := $(builddir)/$(TARGET)
++REGRESSION := $(builddir)/test_sampling
++BENCHMARK := $(builddir)/benchmark_pseudo2D
++stamp := $(builddir)/.enkf_sampling_test.flags
+ 
+-.PHONY: all check clean install FORCE
+-all: $(PROGRAM) $(REGRESSION)
++.PHONY: all check clean install benchmark $(TARGET)
++all: options $(PROGRAM) $(REGRESSION)
++$(TARGET): $(PROGRAM)
+ 
+-# Re-evaluate library dependencies on every invocation.
+-$(LIB): FORCE
+-	$(MAKE) -C ../lib BUILD="$(BUILDDIR)" COMPILER=$(COMPILER) PRECISION=$(PRECISION) FC="$(FC)"
++$(stamp): FORCE | $(builddir)
++	@printf '%s\n' '$(COMPILER)' '$(CF90)' '$(PRECISION)' '$(COMPILE_FLAGS)' '$(LINK_FLAGS)' '$(FFTW_LIBS)' > "$@.tmp"
++	@if ! cmp -s "$@.tmp" "$@"; then mv -f "$@.tmp" "$@"; else rm -f "$@.tmp"; fi
+ 
+-$(BUILDDIR)/%.o: %.F90 makefile ../lib/config.mk $(LIB)
+-	cd "$(BUILDDIR)" && $(FC) $(CPPFLAGS) $(PRECISION_CPPFLAGS) $(REALFLAGS) $(FFLAGS) -c "$(abspath $<)" -o "$@"
++# Reevaluate library dependencies each time, without repeating the menu.
++$(LIB): FORCE | $(builddir) options
++	$(MAKE) -C ../lib $(SUBMAKE_FLAGS)
+ 
+-$(PROGRAM): $(BUILDDIR)/sample.o $(BUILDDIR)/m_tecfld.o $(LIB)
+-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
++$(builddir)/%.o: %.F90 makefile ../config.mk $(stamp) $(LIB) | $(builddir) options
++	cd "$(builddir)" && $(CF90) $(COMPILE_FLAGS) -c "$(abspath $<)" -o "$@"
+ 
+-$(REGRESSION): $(BUILDDIR)/test_sampling.o $(LIB)
+-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
++$(PROGRAM): $(builddir)/sample.o $(builddir)/m_tecfld.o $(LIB)
++	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
++
++$(REGRESSION): $(builddir)/test_sampling.o $(LIB)
++	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
++
++$(BENCHMARK): $(builddir)/benchmark_pseudo2D.o $(LIB)
++	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
+ 
+ include depends.file
+ 
+@@ -34,12 +45,10 @@ install: $(PROGRAM)
+ 	install -d "$(BINDIR)"
+ 	install -m 755 "$(PROGRAM)" "$(BINDIR)/$(TARGET)"
+ 
+-clean:
+-	rm -f $(OBJECTS) $(BUILDDIR)/m_tecfld.mod $(PROGRAM) $(REGRESSION) $(BUILDDIR)/benchmark_pseudo2D
++benchmark: $(BENCHMARK)
++	"$(BENCHMARK)"
+ 
+-.PHONY: benchmark
+-benchmark: $(BUILDDIR)/benchmark_pseudo2D
+-	"$<"
++clean:
++	rm -f $(OBJECTS) $(OBJECTS:.o=.f90) "$(builddir)/m_tecfld.mod" "$(PROGRAM)" "$(REGRESSION)" "$(BENCHMARK)" "$(stamp)"
+ 
+-$(BUILDDIR)/benchmark_pseudo2D: $(BUILDDIR)/benchmark_pseudo2D.o $(LIB)
+-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
++include ../bin/dependencies.mk
+diff --git a/test/source.files b/test/source.files
+index 9b66560..359b95b 100644
+--- a/test/source.files
++++ b/test/source.files
+@@ -1 +1 @@
+-F90SOURCE = m_tecfld.F90 sample.F90 test_sampling.F90 benchmark_pseudo2D.F90
++F90SOURCE = benchmark_pseudo2D.F90 m_tecfld.F90 sample.F90 test_sampling.F90
+diff --git a/testfft2/MODEL.CPP b/testfft2/MODEL.CPP
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/testfft2/depends.file b/testfft2/depends.file
+new file mode 100644
+index 0000000..69b9cfc
+--- /dev/null
++++ b/testfft2/depends.file
+@@ -0,0 +1 @@
++# Generated by make depend. Local module dependencies only.
+diff --git a/testfft2/makefile b/testfft2/makefile
+index b934422..7f091e7 100644
+--- a/testfft2/makefile
++++ b/testfft2/makefile
+@@ -1,27 +1,38 @@
+-.DEFAULT_GOAL := all
+-include ../lib/config.mk
++# Analytic FFT and round-trip test.
++BUILD_KIND := testfft2
++include ../config.mk
+ include source.files
+ include target.mk
+ 
+-LIB := $(BUILDDIR)/libsampling.a
+-OBJECTS := $(addprefix $(BUILDDIR)/,$(F90SOURCE:.F90=.o))
+-PROGRAM := $(BUILDDIR)/$(TARGET)
++LIB := $(builddir)/libsampling.a
++OBJECTS := $(addprefix $(builddir)/,$(F90SOURCE:.F90=.o))
++PROGRAM := $(builddir)/$(TARGET)
++stamp := $(builddir)/.enkf_sampling_fft.flags
+ 
+-.PHONY: all check clean FORCE
+-all: $(PROGRAM)
++.PHONY: all check clean $(TARGET)
++all: options $(PROGRAM)
++$(TARGET): $(PROGRAM)
+ 
+-$(LIB): FORCE
+-	$(MAKE) -C ../lib BUILD="$(BUILDDIR)" COMPILER=$(COMPILER) PRECISION=$(PRECISION) FC="$(FC)"
++$(stamp): FORCE | $(builddir)
++	@printf '%s\n' '$(COMPILER)' '$(CF90)' '$(PRECISION)' '$(COMPILE_FLAGS)' '$(LINK_FLAGS)' '$(FFTW_LIBS)' > "$@.tmp"
++	@if ! cmp -s "$@.tmp" "$@"; then mv -f "$@.tmp" "$@"; else rm -f "$@.tmp"; fi
+ 
+-$(BUILDDIR)/%.o: %.F90 makefile ../lib/config.mk $(LIB)
+-	cd "$(BUILDDIR)" && $(FC) $(CPPFLAGS) $(PRECISION_CPPFLAGS) $(REALFLAGS) $(FFLAGS) -c "$(abspath $<)" -o "$@"
++$(LIB): FORCE | $(builddir) options
++	$(MAKE) -C ../lib $(SUBMAKE_FLAGS)
++
++$(builddir)/%.o: %.F90 makefile ../config.mk $(stamp) $(LIB) | $(builddir) options
++	cd "$(builddir)" && $(CF90) $(COMPILE_FLAGS) -c "$(abspath $<)" -o "$@"
+ 
+ $(PROGRAM): $(OBJECTS) $(LIB)
+-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
++	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
++
++include depends.file
+ 
+ check: $(PROGRAM)
+-	mkdir -p "$(BUILDDIR)/fft-test"
+-	cd "$(BUILDDIR)/fft-test" && "$(PROGRAM)"
++	mkdir -p "$(builddir)/fft-test"
++	cd "$(builddir)/fft-test" && "$(PROGRAM)"
+ 
+ clean:
+-	rm -f $(OBJECTS) $(PROGRAM)
++	rm -f $(OBJECTS) $(OBJECTS:.o=.f90) "$(PROGRAM)" "$(stamp)"
++
++include ../bin/dependencies.mk

@@ -1,28 +1,39 @@
-.DEFAULT_GOAL := all
-include ../lib/config.mk
+# Sampling example, regression tests and benchmark.
+BUILD_KIND := test
+include ../config.mk
 include source.files
 include target.mk
 
-LIB := $(BUILDDIR)/libsampling.a
-OBJECTS := $(addprefix $(BUILDDIR)/,$(F90SOURCE:.F90=.o))
-PROGRAM := $(BUILDDIR)/$(TARGET)
-REGRESSION := $(BUILDDIR)/test_sampling
+LIB := $(builddir)/libsampling.a
+OBJECTS := $(addprefix $(builddir)/,$(F90SOURCE:.F90=.o))
+PROGRAM := $(builddir)/$(TARGET)
+REGRESSION := $(builddir)/test_sampling
+BENCHMARK := $(builddir)/benchmark_pseudo2D
+stamp := $(builddir)/.enkf_sampling_test.flags
 
-.PHONY: all check clean install FORCE
-all: $(PROGRAM) $(REGRESSION)
+.PHONY: all check clean install benchmark $(TARGET)
+all: options $(PROGRAM) $(REGRESSION)
+$(TARGET): $(PROGRAM)
 
-# Re-evaluate library dependencies on every invocation.
-$(LIB): FORCE
-	$(MAKE) -C ../lib BUILD="$(BUILDDIR)" COMPILER=$(COMPILER) PRECISION=$(PRECISION) FC="$(FC)"
+$(stamp): FORCE | $(builddir)
+	@printf '%s\n' '$(COMPILER)' '$(CF90)' '$(PRECISION)' '$(COMPILE_FLAGS)' '$(LINK_FLAGS)' '$(FFTW_LIBS)' > "$@.tmp"
+	@if ! cmp -s "$@.tmp" "$@"; then mv -f "$@.tmp" "$@"; else rm -f "$@.tmp"; fi
 
-$(BUILDDIR)/%.o: %.F90 makefile ../lib/config.mk $(LIB)
-	cd "$(BUILDDIR)" && $(FC) $(CPPFLAGS) $(PRECISION_CPPFLAGS) $(REALFLAGS) $(FFLAGS) -c "$(abspath $<)" -o "$@"
+# Reevaluate library dependencies each time, without repeating the menu.
+$(LIB): FORCE | $(builddir) options
+	$(MAKE) -C ../lib $(SUBMAKE_FLAGS)
 
-$(PROGRAM): $(BUILDDIR)/sample.o $(BUILDDIR)/m_tecfld.o $(LIB)
-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
+$(builddir)/%.o: %.F90 makefile ../config.mk $(stamp) $(LIB) | $(builddir) options
+	cd "$(builddir)" && $(CF90) $(COMPILE_FLAGS) -c "$(abspath $<)" -o "$@"
 
-$(REGRESSION): $(BUILDDIR)/test_sampling.o $(LIB)
-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
+$(PROGRAM): $(builddir)/sample.o $(builddir)/m_tecfld.o $(LIB)
+	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
+
+$(REGRESSION): $(builddir)/test_sampling.o $(LIB)
+	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
+
+$(BENCHMARK): $(builddir)/benchmark_pseudo2D.o $(LIB)
+	$(CF90) $(LINK_FLAGS) -o "$@" $^ $(FFTW_LIBS)
 
 include depends.file
 
@@ -34,12 +45,10 @@ install: $(PROGRAM)
 	install -d "$(BINDIR)"
 	install -m 755 "$(PROGRAM)" "$(BINDIR)/$(TARGET)"
 
+benchmark: $(BENCHMARK)
+	"$(BENCHMARK)"
+
 clean:
-	rm -f $(OBJECTS) $(BUILDDIR)/m_tecfld.mod $(PROGRAM) $(REGRESSION) $(BUILDDIR)/benchmark_pseudo2D
+	rm -f $(OBJECTS) $(OBJECTS:.o=.f90) "$(builddir)/m_tecfld.mod" "$(PROGRAM)" "$(REGRESSION)" "$(BENCHMARK)" "$(stamp)"
 
-.PHONY: benchmark
-benchmark: $(BUILDDIR)/benchmark_pseudo2D
-	"$<"
-
-$(BUILDDIR)/benchmark_pseudo2D: $(BUILDDIR)/benchmark_pseudo2D.o $(LIB)
-	$(FC) $(REALFLAGS) $(FFLAGS) $(LDFLAGS) -o "$@" $^ $(FFTW_LIBS)
+include ../bin/dependencies.mk

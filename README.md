@@ -56,6 +56,7 @@ The existing subdirectory workflow also works:
 ```sh
 make -C lib -j
 make -C test -j
+make -C lib check      # both regression suites
 make -C test check
 make -C testfft2 check
 ```
@@ -64,11 +65,55 @@ Test targets automatically build the library. `make -C test install` optionally
 installs the plotting example to `$HOME/bin` (override with `BINDIR=...`).
 No automatic installation occurs during normal builds.
 
-Override `FC`, `FFLAGS`, `CPPFLAGS`, `FFTW_LIBS`, and `LDFLAGS` as needed.
-Use a fresh build directory or `make clean` after changing compilers or flags.
-All relative `BUILD` paths are interpreted from the lib/test subdirectories.
-The build no longer calls the old source/dependency-generation scripts
-automatically, so no shell or Perl helpers need to be installed in your PATH.
+### Compilation options
+
+The root `config.mk` shares compiler settings between the library, sampling
+example and FFT test. The same options work at the repository root or in the
+individual subdirectories. A normal `make` prints the available options and
+the selected settings once, then builds as usual. `make help` shows the menu
+without compiling; `SHOW_OPTIONS=0` suppresses it on normal builds.
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `COMPILER=gnu\|nvhpc` | `gnu` | Select the Fortran compiler |
+| `GFORTRAN=1\|0` | unset | Optional LBM-style GNU/NVIDIA selector |
+| `PRECISION=double\|single` | `double` | Real kind and matching FFTW library |
+| `DEBUG=0\|1` | `0` | Optimized or runtime-checked compilation |
+| `BUILD=PATH` | `../build` (double), `../build/single` (single) | Object, module, library and executable directory |
+| `FC=PATH` or `CF90=PATH` | selected compiler | Override the compiler executable |
+| `FFLAGS="..."` | compiler/debug defaults | Override compilation flags |
+| `CPPFLAGS="..."` | empty | Add preprocessor definitions |
+| `F90FLG="..."` | empty | Additional Fortran compilation/link flags |
+| `FFTW_LIBS="..."` | precision-specific FFTW | Override FFTW link libraries |
+| `LDFLAGS="..."` | empty | Additional linker flags |
+| `BINDIR=PATH` | `$HOME/bin` | Installation directory |
+| `SHOW_OPTIONS=0\|1` | `1` | Display the build menu |
+
+Examples:
+
+```sh
+make -j8
+make check DEBUG=1
+make -j8 PRECISION=single
+make check PRECISION=single DEBUG=1
+make -C lib -j8 GFORTRAN=1 SHOW_OPTIONS=0
+make -C test install
+```
+
+Real-kind flags are added separately to `FFLAGS`; do not supply contradictory
+precision flags. The uppercase `.F90` files are compiled directly: there is no
+`MODEL.CPP`, standalone C preprocessor or intermediate `.f90` file. Compiler,
+precision and flag changes trigger recompilation automatically. All relative
+`BUILD` paths are interpreted from the lib/test subdirectories, including
+when make is invoked from the root. External consumers may pass an absolute
+`BUILD` path, including `make -C lib libsampling.a BUILD=/path/to/build`.
+Use separate build directories for concurrent builds with different settings.
+
+Module dependencies are stored in `depends.file`. Run `make new` after adding
+or removing Fortran source files or changing local module dependencies.
+The dependency generator scans the original sources, with no preprocessing.
+Normal builds need neither the source-generation nor dependency-generation
+script; `make new` uses a POSIX shell and Perl.
 
 Run the plotting example in a dedicated working directory:
 

@@ -1,1 +1,1 @@
-F90SOURCE = m_tecfld.F90 sample.F90 test_sampling.F90 benchmark_pseudo2D.F90
+F90SOURCE = benchmark_pseudo2D.F90 m_tecfld.F90 sample.F90 test_sampling.F90

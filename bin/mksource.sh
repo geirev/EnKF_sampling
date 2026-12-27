@@ -1,37 +1,24 @@
-#!/bin/ksh
-ls *.F90 2>/dev/null |\
-awk  '{
-    CC[NR]=$1
-}
-END { 
-    if (NR>0) {
-       printf("F90SOURCE = \\\n")
-       for (i = 1; i < NR; i++) printf("\t%s\\\n", CC[i])
-       printf("\t%s\n\n", CC[NR])
-    }
-}'
+#!/bin/sh
+# Generate deterministic source lists without external preprocessing.
+set -eu
+export LC_ALL=C
 
-ls *.F 2>/dev/null |\
-awk  '{
-    CC[NR]=$1
+print_sources() {
+    variable=$1
+    shift
+    found=false
+    for file in "$@"; do
+        [ -f "$file" ] || continue
+        if [ "$found" = false ]; then
+            printf '%s =' "$variable"
+            found=true
+        fi
+        printf ' %s' "$file"
+    done
+    if [ "$found" = true ]; then
+        printf '\n'
+    fi
 }
-END { 
-    if (NR>0) {
-       printf("F77SOURCE = \\\n")
-       for (i = 1; i < NR; i++) printf("\t%s\\\n", CC[i])
-       printf("\t%s\n\n", CC[NR])
-    }
-}'
-
-ls *.H  2>/dev/null |\
-awk  '{
-    CC[NR]=$1
-}
-END { 
-    if (NR > 0) {
-       printf("INCSOURCE = \\\n")
-       for (i = 1; i < NR; i++) printf("\t%s\\\n", CC[i])
-       printf("\t%s\n\n", CC[NR])
-    }
-}'
-
+print_sources F90SOURCE *.F90
+print_sources F77SOURCE *.F
+print_sources INCSOURCE *.H
